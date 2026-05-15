@@ -46,7 +46,7 @@
 
   "initializeCommand": "test -f .env || cp .env.example .env",
 
-  "onCreateCommand": "sudo mkdir -p /usr/local/share/npm-global && sudo chown -R vscode:vscode /usr/local/share/npm-global && npm config set prefix /usr/local/share/npm-global && echo 'export PATH=/usr/local/share/npm-global/bin:$PATH' >> /home/vscode/.bashrc",
+  "onCreateCommand": "mkdir -p /home/vscode/.npm-global && npm config set prefix /home/vscode/.npm-global && echo 'export PATH=/home/vscode/.npm-global/bin:$PATH' >> /home/vscode/.bashrc",
 
   "postCreateCommand": "npm install -g @anthropic-ai/claude-code && python -m venv .venv && .venv/bin/pip install --upgrade pip setuptools wheel && .venv/bin/pip install -r requirements.txt",
 
@@ -176,7 +176,7 @@
   },
 
   "remoteEnv": {
-    "PATH": "/usr/local/share/npm-global/bin:${containerEnv:PATH}",
-    "NPM_CONFIG_PREFIX": "/usr/local/share/npm-global"
+    "PATH": "/home/vscode/.npm-global/bin:${containerEnv:PATH}",
+    "NPM_CONFIG_PREFIX": "/home/vscode/.npm-global"
   }
 }
