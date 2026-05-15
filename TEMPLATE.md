@@ -253,6 +253,89 @@ short and your incidents zero:
 Test changes with `claude` in the integrated terminal; failed hooks print to stderr with a
 `[guardrail]` prefix, so you'll see immediately whether the new rule fires as intended.
 
+### Guardrail test suite
+
+The guardrails layer ships with its own automated test suite. Whenever you change a hook
+or a permission rule, the suite must stay green — it's how you know the security contract
+still holds.
+
+**Where the tests live and why**
+
+| Path                          | Purpose                                                                      |
+| ----------------------------- | ---------------------------------------------------------------------------- |
+| `.claude/tests/conftest.py`   | `run_hook` / `run_hook_raw` fixtures — spawn hooks as subprocesses with JSON on stdin |
+| `.claude/tests/test_block_dangerous_bash.py` | 30 destructive bash patterns × must-block, 20 safe commands × must-allow |
+| `.claude/tests/test_block_secret_access.py`  | 19 secret paths × 4 tools × must-block, 12 non-secret paths × must-allow  |
+| `.claude/tests/test_validate_prompt.py`      | 18 synthetic credential patterns × must-block, 10 clean prompts × must-allow; verifies the rejection message redacts the matched substring |
+| `.claude/tests/test_audit_log.py`            | JSONL schema, command truncation, append-not-overwrite, fail-open on unwritable log |
+| `.claude/tests/test_session_banner.py`       | Banner reaches stderr, model note reaches stdout, no `decision` is emitted    |
+| `.claude/tests/test_settings.py`             | Lints `.claude/settings.json` itself: required deny rules present, WebFetch allowlist unchanged, every referenced hook script exists, no orphan scripts, every hook syntactically valid Python, `*` matcher present on `PostToolUse` |
+
+Test files are co-located with the hooks they verify — delete `.claude/`, the guardrail
+subsystem (production code *and* its tests) goes with it.
+
+**How derived projects stay clean**
+
+`pyproject.toml` declares `testpaths = ["tests"]` and `norecursedirs = [".claude", …]`.
+Two layers of belt-and-suspenders:
+
+```bash
+pytest                  # derived project: collects ./tests only — guardrail tests invisible
+pytest .claude/tests/   # CI: explicit path overrides testpaths, runs the guardrail suite
+```
+
+So your project tests and the guardrail tests **never share the same `pytest` invocation**.
+A developer running `pytest` from the repo root will see exactly their own `tests/` —
+nothing else — and the guardrail tests neither slow them down nor produce confusing
+output about hooks they didn't write.
+
+**Run the suite locally**
+
+```bash
+.venv/bin/pytest .claude/tests/ -v        # full run, verbose
+.venv/bin/pytest .claude/tests/ -x        # stop on first failure
+.venv/bin/pytest .claude/tests/test_block_dangerous_bash.py -k "force"   # focused
+```
+
+The suite uses only the Python stdlib + `pytest`. It does not import the rest of
+`requirements.txt`, so it runs even on a freshly-cloned repo before `.venv` is built —
+useful when you want to verify guardrails before any other setup.
+
+**Continuous integration**
+
+`.github/workflows/guardrails.yml` runs on every push and pull request that touches
+`.claude/**`, `pyproject.toml`, or the workflow file itself. Path filters mean the
+workflow stays **off** the critical path for normal commits — it only burns CI minutes
+when the guardrails layer is actually being modified.
+
+The job, in order:
+
+1. `actions/checkout` and `actions/setup-python@v5` (Python 3.11).
+2. `pip install pytest`.
+3. `python -c "json.load(open('.claude/settings.json'))"` — fail-fast if settings.json doesn't parse.
+4. `python -m compileall -q .claude/hooks` — byte-compile every hook (catches syntax errors).
+5. `pytest .claude/tests/ -v --tb=short` — the full suite.
+6. Inline sanity check: pipe a `rm -rf /` payload through `block-dangerous-bash.py` and assert the exit code is non-zero — guards against the hooks accidentally being made executable-but-silent.
+
+Total runtime is under a minute and the runner uses `actions/setup-python` cache, so the
+overhead per push is negligible. The workflow declares `permissions: contents: read` —
+it cannot push, comment, or release.
+
+**Adding a new guardrail = adding a new test**
+
+The workflow is the contract. When you tighten a rule:
+
+1. Add the deny entry / new hook regex / new pattern.
+2. Add a parametrized case to the matching test file that asserts the rule fires.
+3. Add (if relevant) a counter-example to the "allowed" list that asserts the rule
+   doesn't over-block.
+4. Run `pytest .claude/tests/` locally.
+5. Commit. CI re-runs the suite on the PR and on `main` after merge.
+
+When you loosen a rule, the test for that case will fail — that's a forcing function:
+either update the test (deliberately weakening the contract, visible in the diff) or
+restore the rule. Either way the change is reviewable.
+
 ---
 
 ## Customizing the template

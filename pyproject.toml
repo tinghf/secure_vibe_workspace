@@ -1,0 +1,63 @@
+# ---------------------------------------------------------------------------
+# Starter pyproject.toml for the secure-vibe-workspace template.
+#
+# Add a [project] table with name/version/dependencies when you turn this
+# template into a real package. Until then this file exists primarily to:
+#
+#   1. Restrict pytest auto-discovery to ./tests, so the guardrail suite in
+#      .claude/tests/ is NEVER picked up by a developer running `pytest`
+#      from the repo root. CI invokes `pytest .claude/tests/` explicitly to
+#      override testpaths.
+#
+#   2. Pin ruff's project-level configuration so the in-container Ruff
+#      extension (`ruff.importStrategy: "fromEnvironment"`) has a single
+#      source of truth shared with the CLI.
+#
+# Derived projects are expected to customize freely — just keep `testpaths`
+# excluding `.claude/tests` if you want the guardrail suite to stay out of
+# your normal `pytest` runs.
+# ---------------------------------------------------------------------------
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+]
+# Guardrail tests are intentionally NOT in `testpaths`; CI runs them with an
+# explicit path argument. Belt-and-suspenders: also ignore the dir here so
+# `pytest --collect-only` from the repo root doesn't surface them.
+norecursedirs = [
+    ".claude",
+    ".devcontainer",
+    ".git",
+    ".github",
+    ".venv",
+    "build",
+    "dist",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = [".venv", ".claude/logs"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes
+    "W",    # pycodestyle warnings
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "SIM",  # flake8-simplify
+    "RUF",  # ruff-specific
+]
+ignore = []
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
