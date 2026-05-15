@@ -132,6 +132,129 @@ The workspace is a `bind` mount with `consistency: delegated`. Because the sourc
 
 ---
 
+## Guardrails for Claude Code
+
+The container is your **hard** isolation boundary. On top of it, this template ships an
+application-layer guardrail stack so the AI agent itself cannot foot-gun you: destructive
+shell commands are refused, secret files are unreadable, dangerous git operations require
+approval, and every tool call is recorded. The guardrails live entirely under `.claude/`
+and are version-controlled, so a fresh clone gets identical protection.
+
+### Layered defense
+
+| Layer            | Where it lives                       | What it gates                                            | Bypassable?                                  |
+| ---------------- | ------------------------------------ | -------------------------------------------------------- | -------------------------------------------- |
+| Container        | `.devcontainer/devcontainer.json`    | Linux capabilities, network, host filesystem             | No — kernel-enforced                         |
+| Permissions      | `.claude/settings.json` → `permissions` | Tool calls matching glob patterns                        | `deny` never; `ask` always prompts the user  |
+| Hooks            | `.claude/settings.json` → `hooks` + `.claude/hooks/*.py` | Arbitrary scripts on `PreToolUse` / `PostToolUse` / `UserPromptSubmit` / `SessionStart` | Only by editing the script and committing it |
+| User awareness   | This `## Guardrails` section         | Habits and conventions for the human at the keyboard     | Up to you                                    |
+
+### What's enforced
+
+**Bash command refusal (hook: `block-dangerous-bash.py`)**
+- `rm -rf /`, `rm -rf ~`, `rm -rf $HOME`, and recursive `rm` against a bare glob.
+- Fork bombs (`:(){ :|:& };:`).
+- `curl … | sh` / `wget … | bash` and base64-decode-and-execute payloads.
+- `sudo` and `su -` (not needed — the container runs as a non-root user).
+- `chmod -R 777` and `chmod 777 /…`.
+- `dd of=/dev/sdX`, `mkfs.*`, redirects into block devices.
+- `git push --force[-with-lease]`, `git reset --hard`, `git clean -fd[x]`.
+- Writes (`>`, `>>`, `tee`, `cp`, `mv`, `rm`) into `/etc/`, `/boot/`, `/usr/`, `/sbin/`.
+- Global `npm install -g …` (use `postCreateCommand` so it's reproducible).
+- Opaque `eval $(…)` expressions.
+
+**File path refusal (hook: `block-secret-access.py`)**
+- Reads, writes, or edits to `.env`, `.env.*` (except `.env.example`, which is the safe template).
+- `*.pem`, `*.key`, `*.p12`, `*.pfx`, and any path containing `id_rsa` / `id_ed25519` / `id_ecdsa`.
+- Any path traversing `.ssh/`, `secrets/`, `.aws/`, `.gcp/`, `.azure/`, `.kube/`, `.gnupg/`, `.anthropic/`.
+- `credentials*`, `.netrc`, `.pypirc`, `.npmrc`, `.pgpass`.
+
+**Prompt secret-scanning (hook: `validate-prompt.py`)**
+Submitting a prompt that contains a high-confidence credential pattern is blocked **before**
+the prompt reaches the model:
+- `sk-ant-api03-…` / `sk-ant-admin01-…` (Anthropic)
+- `sk-…32+` (OpenAI), `AKIA…` / `ASIA…` (AWS), `ghp_/gho_/ghs_/ghu_` (GitHub),
+  `glpat-…` (GitLab), `xox[abps]-…` (Slack), `AIza…` (Google), `npm_…`, `hf_…`,
+  PEM `-----BEGIN PRIVATE KEY-----` blocks.
+
+If a real key was pasted: **rotate it.** Treat any value that reached your clipboard while
+unredacted as compromised.
+
+**Approval-required operations (permissions: `ask`)**
+These run only with an explicit "yes" from you at the prompt:
+- `git push …`, `git commit …`
+- `pip install …`, `pip uninstall …`, `npm install …`, `npx …`
+
+**WebFetch allowlist (permissions: `allow` for these domains; `deny` for everything else)**
+- `docs.anthropic.com`
+- `pypi.org`, `files.pythonhosted.org`
+- `github.com`, `raw.githubusercontent.com`
+
+Anything else returns "denied" without ever leaving the container.
+
+**Audit log (hook: `audit-log.py`)**
+Every tool call (Bash, Read, Write, Edit, WebFetch, …) appends one JSON line to
+`.claude/logs/audit.jsonl`:
+
+```json
+{"ts":"2026-05-15T16:42:08Z","session":"…","tool":"Bash","args_hash":"a3f1c0e9bb12","cmd":"pytest -x","path":"","cwd":"/workspaces/secure_vibe_workspace","error":null}
+```
+
+Bash commands are recorded verbatim (truncated at 500 chars); for other tools the input is
+SHA-256 hashed so prompt content and file bodies are **not** echoed back to disk. Inspect with
+`jq`:
+
+```bash
+jq 'select(.tool=="Bash")' .claude/logs/audit.jsonl     # all shell commands
+jq 'select(.error)' .claude/logs/audit.jsonl            # everything that failed
+jq -r '.ts + " " + .tool + " " + (.cmd // .path // "")' .claude/logs/audit.jsonl | tail
+```
+
+The log is git-ignored — it's a local forensic artifact, not a shared record.
+
+### User-awareness checklist
+
+The container and hooks catch *mistakes*. They cannot catch *bad habits*. When working
+with Claude Code in this template, hold yourself to these rules — they keep your reviews
+short and your incidents zero:
+
+- **Use the venv interpreter.** `.venv/bin/python`, `.venv/bin/pytest`, `.venv/bin/ruff`.
+  System Python is for bootstrapping only; libraries you import in your code must come
+  from the venv that `requirements.txt` defines.
+- **Lint and test before you let Claude commit.** Run `ruff check --fix` and `pytest`
+  yourself, or have Claude run them, before any `git commit`. The `ask` rule will prompt
+  you on every commit — use that pause.
+- **Never use `--no-verify`, `--force`, or `--force-with-lease`** unless you've typed it
+  out yourself in the terminal for a specific reason. The hook blocks force-push outright;
+  don't ask Claude to work around it.
+- **Don't ask Claude to edit `.env`.** The hook blocks it. If a new variable is needed,
+  add the placeholder to `.env.example`, commit that, and edit the real `.env` yourself.
+- **Propose first for non-trivial scope.** If the change crosses more than two files or
+  touches `requirements.txt`, `.devcontainer/`, or `.claude/`, ask Claude to outline the
+  plan before implementing. Approve, then let it write.
+- **Treat the audit log as evidence, not noise.** When something feels off, `jq` through
+  `.claude/logs/audit.jsonl` for the session ID and you have a complete tool-call timeline.
+- **Loosen guardrails in a commit, not in chat.** If a hook is wrong for your project,
+  edit `.claude/settings.json` or the hook script and commit the change with rationale.
+  Don't disable rules by talking the model into a workaround.
+
+### Extending the guardrails
+
+| If you want to …                          | Edit                                                                            |
+| ----------------------------------------- | ------------------------------------------------------------------------------- |
+| Always-deny a new bash pattern            | `.claude/hooks/block-dangerous-bash.py` → add `(regex, reason)` to `DANGEROUS`  |
+| Always-deny a new file/dir pattern        | `.claude/hooks/block-secret-access.py` → `SECRET_PATTERNS` / `SECRET_DIR_SEGMENTS` |
+| Auto-approve a routine command            | `.claude/settings.json` → `permissions.allow` (use `Bash(cmd:*)` for prefix)    |
+| Prompt-on-use for a sensitive command     | `.claude/settings.json` → `permissions.ask`                                     |
+| Add an allowed WebFetch domain            | `.claude/settings.json` → `permissions.allow` → `WebFetch(domain:example.com)`  |
+| Add a credential regex to the prompt scan | `.claude/hooks/validate-prompt.py` → `PATTERNS`                                 |
+| Per-user override that stays off git      | Create `.claude/settings.local.json` — already git-ignored                      |
+
+Test changes with `claude` in the integrated terminal; failed hooks print to stderr with a
+`[guardrail]` prefix, so you'll see immediately whether the new rule fires as intended.
+
+---
+
 ## Customizing the template
 
 ### Change the Python version

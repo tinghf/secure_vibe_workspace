@@ -114,8 +114,12 @@ yarn-error.log*
 
 # ---------------------------------------------------------------------------
 # Local Claude Code state (per-project caches; tokens live in .env)
+# Keep .claude/settings.json, .claude/hooks/, and .claude/commands/ TRACKED —
+# they are the team-wide guardrails contract. Only per-user/runtime state is ignored.
 # ---------------------------------------------------------------------------
 .claude/cache/
 .claude/logs/
 .claude/sessions/
 .claude/tmp/
+.claude/settings.local.json
+.claude/*.local.json
